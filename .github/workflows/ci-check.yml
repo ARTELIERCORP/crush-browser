@@ -1,0 +1,104 @@
+name: CI Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  verify:
+    name: Validate Configs, Scripts, and Branding Assets
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Validate Project Files and JSON
+        shell: pwsh
+        run: |
+          $required = @(
+            "VERSION",
+            "configs/mozconfig.ci",
+            "configs/mozconfig.release",
+            "branding/crush/logo.png",
+            "branding/crush/configure.sh",
+            "branding/crush/branding.nsi",
+            "branding/crush/locales/en-US/brand.ftl",
+            "branding/crush/locales/en-US/brand.properties",
+            "branding/crush/pref/firefox-branding.js",
+            "branding/crush/firefox.VisualElementsManifest.xml",
+            "branding/crush/private_browsing.VisualElementsManifest.xml",
+            "branding/crush/content/about-logo.svg",
+            "branding/crush/content/about-wordmark.svg",
+            "branding/crush/content/firefox-wordmark.svg",
+            "branding/crush/content/aboutDialog.css",
+            "distribution/policies.json",
+            "distribution/preferences/crush.js",
+            "scripts/sync-source.ps1",
+            "scripts/generate-branding.ps1",
+            "scripts/build-windows.ps1",
+            "scripts/setup-azure-runner.ps1"
+          )
+
+          foreach ($path in $required) {
+            if (-not (Test-Path $path)) {
+              throw "Missing required file: $path"
+            }
+          }
+
+          $version = (Get-Content "VERSION" -Raw).Trim()
+          if ($version -notmatch '^\d+\.\d+(\.\d+)?$') {
+            throw "Invalid VERSION format: '$version'"
+          }
+          Write-Host "[OK] Target Firefox version: $version"
+
+          Get-Content "distribution/policies.json" -Raw | ConvertFrom-Json | Out-Null
+          Write-Host "[OK] distribution/policies.json is valid JSON"
+
+          $configureSh = [System.IO.File]::ReadAllText((Resolve-Path "branding/crush/configure.sh"))
+          if ($configureSh.Contains("`r")) {
+            throw "branding/crush/configure.sh must use LF line endings"
+          }
+          Write-Host "[OK] configure.sh uses LF line endings"
+
+      - name: Parse-Check PowerShell Scripts
+        shell: pwsh
+        run: |
+          $scripts = Get-ChildItem -Path "scripts" -Filter "*.ps1"
+          foreach ($script in $scripts) {
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile($script.FullName, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $errors | ForEach-Object { Write-Error "$($script.Name): $_" }
+              throw "PowerShell syntax check failed for $($script.Name)"
+            }
+            Write-Host "[OK] Parsed $($script.Name)"
+          }
+
+      - name: Smoke-Test Branding Asset Generation
+        shell: pwsh
+        run: |
+          $testOut = Join-Path $env:RUNNER_TEMP "branding-smoke"
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\generate-branding.ps1 -OutputDir $testOut
+
+          $expected = @(
+            "default16.png", "default32.png", "default48.png", "default256.png",
+            "VisualElements_70.png", "VisualElements_150.png",
+            "PrivateBrowsing_70.png", "PrivateBrowsing_150.png",
+            "firefox.ico", "firefox64.ico", "document.ico", "document_pdf.ico",
+            "newtab.ico", "newwindow.ico", "pbmode.ico",
+            "wizHeader.bmp", "wizHeaderRTL.bmp", "wizWatermark.bmp",
+            "content/about.png", "content/about-logo.png", "content/about-logo@2x.png"
+          )
+
+          foreach ($item in $expected) {
+            $full = Join-Path $testOut $item
+            if (-not (Test-Path $full)) {
+              throw "Expected generated asset missing: $item"
+            }
+          }
+          Write-Host "[OK] All $($expected.Count) generated branding assets verified"

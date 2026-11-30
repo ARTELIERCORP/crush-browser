@@ -1,0 +1,31 @@
+# Crush Browser - Full Release Build Configuration (Windows x64)
+# Tuned for high-core/high-RAM self-hosted runners (e.g., 8-16+ vCPU Azure VM with >= 32 GB RAM).
+
+ac_add_options --enable-application=browser
+ac_add_options --with-app-name=crush
+ac_add_options --with-app-basename=Crush
+ac_add_options --with-branding=browser/branding/crush
+ac_add_options --with-user-appdir=Crush
+ac_add_options --enable-update-channel=release
+ac_add_options --enable-release
+
+# Automatically fetch pinned Mozilla toolchains
+ac_add_options --enable-bootstrap
+
+# Strip Mozilla telemetry, updater, and unused test/diagnostic subsystems
+ac_add_options --disable-crashreporter
+ac_add_options --disable-updater
+ac_add_options --disable-maintenance-service
+ac_add_options --disable-default-browser-agent
+ac_add_options --disable-parental-controls
+ac_add_options --disable-geckodriver
+ac_add_options --disable-webspeech
+ac_add_options --disable-tests
+ac_add_options --disable-debug
+ac_add_options --disable-debug-symbols
+ac_add_options --enable-lto=thin
+
+# Compiler cache
+ac_add_options --with-ccache=sccache
+
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-crush

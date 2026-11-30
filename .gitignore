@@ -1,0 +1,20 @@
+# Upstream Firefox source & build directories
+engine/
+objdir*/
+build/
+dist/
+staging/
+.mozbuild/
+
+# Downloaded archives & temporary packages
+*.tar.xz
+*.zip
+*.exe
+*.7z
+*.log
+
+# OS & editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

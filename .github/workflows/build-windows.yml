@@ -1,0 +1,232 @@
+name: Build Crush Browser (Windows x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner_type:
+        description: 'Runner environment (windows-latest or self-hosted Azure VM)'
+        required: true
+        default: 'windows-latest'
+        type: choice
+        options:
+          - windows-latest
+          - self-hosted
+      mozconfig:
+        description: 'Build profile (ci = fast/low-RAM, release = ThinLTO for self-hosted)'
+        required: true
+        default: 'configs/mozconfig.ci'
+        type: choice
+        options:
+          - configs/mozconfig.ci
+          - configs/mozconfig.release
+      firefox_version:
+        description: 'Override Firefox Release version (blank = read VERSION file)'
+        required: false
+        default: ''
+        type: string
+      release_tag:
+        description: 'Optional GitHub Release tag to publish (e.g. v0.1.0)'
+        required: false
+        default: ''
+        type: string
+      bootstrap_only:
+        description: 'Only sync source, apply branding/patches, and run mach bootstrap'
+        required: false
+        default: false
+        type: boolean
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    name: Windows x64 Source Compile & Package
+    runs-on: ${{ github.event_name == 'workflow_dispatch' && inputs.runner_type == 'self-hosted' && fromJSON('["self-hosted","Windows","X64","crush-builder"]') || 'windows-latest' }}
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Resolve Build Paths & Environment
+        shell: pwsh
+        run: |
+          $version = "${{ github.event.inputs.firefox_version }}"
+          if ([string]::IsNullOrWhiteSpace($version)) {
+            $version = (Get-Content "VERSION" -Raw).Trim()
+          }
+
+          $dDrive = Get-PSDrive -Name D -ErrorAction SilentlyContinue
+          $cDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
+          if ($dDrive -and ($dDrive.Free -ge $cDrive.Free)) {
+            $buildRoot = "D:\crush-build"
+          } else {
+            $buildRoot = "C:\crush-build"
+          }
+
+          $engineDir = Join-Path $buildRoot "engine"
+          $cacheDir = Join-Path $buildRoot "cache"
+          $stateDir = Join-Path $buildRoot "mozbuild"
+          $distDir = Join-Path $env:GITHUB_WORKSPACE "dist"
+
+          New-Item -ItemType Directory -Path $buildRoot, $cacheDir, $stateDir, $distDir -Force | Out-Null
+
+          "FIREFOX_VERSION=$version" >> $env:GITHUB_ENV
+          "CRUSH_BUILD_ROOT=$buildRoot" >> $env:GITHUB_ENV
+          "CRUSH_ENGINE_DIR=$engineDir" >> $env:GITHUB_ENV
+          "CRUSH_CACHE_DIR=$cacheDir" >> $env:GITHUB_ENV
+          "MOZBUILD_STATE_PATH=$stateDir" >> $env:GITHUB_ENV
+          "CRUSH_DIST_DIR=$distDir" >> $env:GITHUB_ENV
+
+          Write-Host "[*] Firefox version : $version"
+          Write-Host "[*] Build root      : $buildRoot"
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+
+      - name: Reclaim Runner Disk Space & Exclude Defender (Hosted Runners)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.runner_type != 'self-hosted' }}
+        shell: pwsh
+        run: |
+          $purgePaths = @(
+            "C:\Android",
+            "C:\Strawberry",
+            "C:\hostedtoolcache\windows\Java",
+            "C:\hostedtoolcache\windows\go",
+            "C:\hostedtoolcache\windows\Ruby",
+            "C:\ProgramData\chocolatey\lib"
+          )
+          foreach ($p in $purgePaths) {
+            if (Test-Path $p) {
+              Write-Host "[*] Removing $p..."
+              Remove-Item -Path $p -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+          try {
+            Add-MpPreference -ExclusionPath $env:CRUSH_BUILD_ROOT, "C:\mozilla-build", $env:GITHUB_WORKSPACE
+            Write-Host "[OK] Windows Defender exclusions configured"
+          } catch {
+            Write-Warning "Could not add Windows Defender exclusions: $_"
+          }
+          Get-PSDrive -PSProvider FileSystem | Format-Table Name, Used, Free -AutoSize
+
+      - name: Setup Rust & Python Toolchains
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: x86_64-pc-windows-msvc
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Setup sccache (GitHub Actions Cache)
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.runner_type != 'self-hosted' }}
+        uses: mozilla-actions/sccache-action@v0.0.11
+
+      - name: Configure sccache Environment
+        shell: pwsh
+        run: |
+          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
+          if ("${{ github.event.inputs.runner_type }}" -eq "self-hosted") {
+            $localCache = Join-Path $env:CRUSH_BUILD_ROOT "sccache"
+            New-Item -ItemType Directory -Path $localCache -Force | Out-Null
+            "SCCACHE_DIR=$localCache" >> $env:GITHUB_ENV
+            "SCCACHE_CACHE_SIZE=20G" >> $env:GITHUB_ENV
+          } else {
+            "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+          }
+
+      - name: Install MozillaBuild & GNU Make
+        shell: pwsh
+        run: |
+          $mbDir = "C:\mozilla-build"
+          if (-not (Test-Path (Join-Path $mbDir "start-shell.bat"))) {
+            Write-Host "[*] Installing MozillaBuild..."
+            $mbUrl = "https://ftp.mozilla.org/pub/mozilla/libraries/win32/MozillaBuildSetup-Latest.exe"
+            $mbExe = Join-Path $env:RUNNER_TEMP "MozillaBuildSetup.exe"
+            curl.exe -fsSL --retry 3 -o $mbExe $mbUrl
+            & "C:\Program Files\7-Zip\7z.exe" x -y "-o$mbDir" $mbExe | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "Failed to extract MozillaBuild" }
+            Remove-Item $mbExe -Force
+          } else {
+            Write-Host "[OK] MozillaBuild already present at $mbDir"
+          }
+
+          New-Item -ItemType Directory -Path "$mbDir\msys2\tmp", "$mbDir\msys2\var\tmp" -Force | Out-Null
+
+          $mozmake = Join-Path $mbDir "bin\mozmake.exe"
+          if (-not (Test-Path $mozmake)) {
+            Write-Host "[*] Installing portable GNU Make 4.4.1 as mozmake.exe..."
+            $makeUrl = "https://downloads.sourceforge.net/project/ezwinports/make-4.4.1-without-guile-w32-bin.zip"
+            $makeZip = Join-Path $env:RUNNER_TEMP "make-4.4.1.zip"
+            curl.exe -fsSL --retry 3 -o $makeZip $makeUrl
+            & "C:\Program Files\7-Zip\7z.exe" e -y "-o$mbDir\bin" $makeZip "bin\make.exe" | Out-Null
+            Copy-Item (Join-Path $mbDir "bin\make.exe") $mozmake -Force
+            Remove-Item $makeZip -Force
+          }
+
+      - name: Cache Firefox Source Archive
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.CRUSH_CACHE_DIR }}
+          key: crush-src-win64-${{ env.FIREFOX_VERSION }}
+
+      - name: Cache Bootstrapped Mozilla Toolchains
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.MOZBUILD_STATE_PATH }}
+          key: crush-mozbuild-win64-${{ env.FIREFOX_VERSION }}-${{ hashFiles('configs/mozconfig.*') }}
+          restore-keys: |
+            crush-mozbuild-win64-${{ env.FIREFOX_VERSION }}-
+            crush-mozbuild-win64-
+
+      - name: Sync, Patch, and Brand Firefox Source
+        shell: pwsh
+        run: |
+          $mozconfig = "${{ github.event.inputs.mozconfig }}"
+          if ([string]::IsNullOrWhiteSpace($mozconfig)) {
+            $mozconfig = "configs/mozconfig.ci"
+          }
+          & powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\sync-source.ps1 `
+            -Version $env:FIREFOX_VERSION `
+            -EngineDir $env:CRUSH_ENGINE_DIR `
+            -Mozconfig $mozconfig `
+            -CacheDir $env:CRUSH_CACHE_DIR
+
+      - name: Bootstrap or Compile & Package Crush Browser
+        shell: pwsh
+        run: |
+          $argsList = @(
+            "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", ".\scripts\build-windows.ps1",
+            "-EngineDir", $env:CRUSH_ENGINE_DIR,
+            "-OutDir", $env:CRUSH_DIST_DIR
+          )
+          if ("${{ inputs.bootstrap_only }}" -eq "true") {
+            $argsList += "-BootstrapOnly"
+          }
+          & powershell @argsList
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Upload Packaged Build Artifacts
+        if: ${{ !inputs.bootstrap_only }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: crush-browser-windows-x64-${{ env.FIREFOX_VERSION }}
+          path: |
+            ${{ env.CRUSH_DIST_DIR }}/*.zip
+            ${{ env.CRUSH_DIST_DIR }}/*.exe
+          if-no-files-found: error
+
+      - name: Publish GitHub Release
+        if: ${{ !inputs.bootstrap_only && (startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != '') }}
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_tag != '' && inputs.release_tag || github.ref_name }}
+          files: |
+            ${{ env.CRUSH_DIST_DIR }}/*.zip
+            ${{ env.CRUSH_DIST_DIR }}/*.exe
+          generate_release_notes: true
