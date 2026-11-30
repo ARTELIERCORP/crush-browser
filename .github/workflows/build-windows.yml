@@ -62,14 +62,14 @@ jobs:
           $dDrive = Get-PSDrive -Name D -ErrorAction SilentlyContinue
           $cDrive = Get-PSDrive -Name C -ErrorAction SilentlyContinue
           if ($dDrive -and ($dDrive.Free -ge $cDrive.Free)) {
-            $buildRoot = "D:\crush-build"
+            $buildRoot = "D:\cb"
           } else {
-            $buildRoot = "C:\crush-build"
+            $buildRoot = "C:\cb"
           }
 
-          $engineDir = Join-Path $buildRoot "engine"
-          $cacheDir = Join-Path $buildRoot "cache"
-          $stateDir = Join-Path $buildRoot "mozbuild"
+          $engineDir = Join-Path $buildRoot "s"
+          $cacheDir = Join-Path $buildRoot "c"
+          $stateDir = Join-Path $buildRoot "m"
           $distDir = Join-Path $env:GITHUB_WORKSPACE "dist"
 
           New-Item -ItemType Directory -Path $buildRoot, $cacheDir, $stateDir, $distDir -Force | Out-Null
@@ -125,18 +125,34 @@ jobs:
       - name: Setup sccache (GitHub Actions Cache)
         if: ${{ github.event_name != 'workflow_dispatch' || inputs.runner_type != 'self-hosted' }}
         uses: mozilla-actions/sccache-action@v0.0.11
+        with:
+          version: "v0.20.1"
 
       - name: Configure sccache Environment
         shell: pwsh
         run: |
-          "RUSTC_WRAPPER=sccache" >> $env:GITHUB_ENV
-          if ("${{ github.event.inputs.runner_type }}" -eq "self-hosted") {
+          $binDir = Join-Path $env:CRUSH_BUILD_ROOT "bin"
+          New-Item -ItemType Directory -Path $binDir -Force | Out-Null
+          $srcSccache = if ($env:SCCACHE_PATH -and (Test-Path $env:SCCACHE_PATH)) {
+            $env:SCCACHE_PATH
+          } else {
+            (Get-Command sccache -ErrorAction Stop).Source
+          }
+          $shortSccache = Join-Path $binDir "sccache.exe"
+          Copy-Item -Path $srcSccache -Destination $shortSccache -Force
+          $posixSccache = $shortSccache -replace '\\', '/'
+          Write-Host "[*] Using sccache at $posixSccache ($(& $shortSccache --version))"
+
+          "CCACHE=$posixSccache" >> $env:GITHUB_ENV
+          "RUSTC_WRAPPER=$posixSccache" >> $env:GITHUB_ENV
+          if ("${{ inputs.runner_type }}" -eq "self-hosted") {
             $localCache = Join-Path $env:CRUSH_BUILD_ROOT "sccache"
             New-Item -ItemType Directory -Path $localCache -Force | Out-Null
             "SCCACHE_DIR=$localCache" >> $env:GITHUB_ENV
             "SCCACHE_CACHE_SIZE=20G" >> $env:GITHUB_ENV
           } else {
             "SCCACHE_GHA_ENABLED=true" >> $env:GITHUB_ENV
+            "SCCACHE_SKIP_CACHE_CHECK=1" >> $env:GITHUB_ENV
           }
 
       - name: Install MozillaBuild & GNU Make

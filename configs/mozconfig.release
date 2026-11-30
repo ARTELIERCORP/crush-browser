@@ -25,7 +25,6 @@ ac_add_options --disable-debug
 ac_add_options --disable-debug-symbols
 ac_add_options --enable-lto=thin
 
-# Compiler cache
-ac_add_options --with-ccache=sccache
+# Compiler cache is configured via CCACHE env var when available.
 
-mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-crush
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/o

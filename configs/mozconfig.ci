@@ -26,7 +26,7 @@ ac_add_options --disable-debug
 ac_add_options --disable-debug-symbols
 ac_add_options --disable-lto
 
-# Compiler cache (pairs with SCCACHE_GHA_ENABLED=true in GitHub Actions)
-ac_add_options --with-ccache=sccache
+# Compiler cache is configured via CCACHE env var in CI (points to sccache v0.20.1+)
+# so we do not force Mozilla's older bootstrapped sccache binary on Windows.
 
-mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/obj-crush
+mk_add_options MOZ_OBJDIR=@TOPSRCDIR@/o

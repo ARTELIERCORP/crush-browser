@@ -96,7 +96,10 @@ if (-not (Test-Path $OutDir)) {
     New-Item -ItemType Directory -Path $OutDir -Force | Out-Null
 }
 
-$objDist = Join-Path $EngineDir "obj-crush\dist"
+$objDist = Join-Path $EngineDir "o\dist"
+if (-not (Test-Path $objDist)) {
+    $objDist = Join-Path $EngineDir "obj-crush\dist"
+}
 if (Test-Path $objDist) {
     Get-ChildItem -Path $objDist -Filter "*.win64.zip" -File | ForEach-Object {
         Copy-Item -Path $_.FullName -Destination $OutDir -Force
